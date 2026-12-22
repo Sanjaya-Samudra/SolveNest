@@ -2,6 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildProvisionalEstimate, callSolvy, normalizeSolvyAnalysis } from './solvyClient.js'
 
+test('software comparison essays do not receive application development pricing', () => {
+  const estimate = buildProvisionalEstimate({ title: 'Write a report comparing software database designs', taskType: 'Essay', complexity: 'Medium', estimatedEffortHours: 4 })
+  assert.equal(estimate.low, 4500)
+  assert.equal(estimate.high, 6500)
+})
+
 test('Gemini provider returns normalized Solvy analysis JSON', async (t) => {
   const previousKey = process.env.GEMINI_API_KEY
   const previousModel = process.env.GEMINI_MODEL

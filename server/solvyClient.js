@@ -124,7 +124,9 @@ export function buildProvisionalEstimate(rawEstimate = {}) {
   const normalizedComplexity = /very\s*high|advanced|extreme/i.test(complexityText) ? 'Very high' : /high|complex/i.test(complexityText) ? 'High' : /low|simple|basic/i.test(complexityText) ? 'Low' : 'Medium'
   const scopeText = [rawEstimate.taskType, rawEstimate.title, rawEstimate.scope, rawEstimate.notes, ...(rawEstimate.requiredSections || []), ...(rawEstimate.deliverables || [])].filter(Boolean).join(' ')
   const softwareSignals = ['application', 'software', 'full stack', 'full-stack', 'frontend', 'backend', 'database', 'api', 'authentication', 'deployment', 'mobile app', 'web app', 'system development'].filter((term) => scopeText.toLowerCase().includes(term))
-  const isApplicationProject = softwareSignals.length >= 2 || /(?:build|develop|implement|design)\s+(?:a|an|the)?\s*(?:complete|full|web|mobile|software)?\s*(?:application|system|platform)/i.test(scopeText)
+  const implementationRequested = /\b(?:build|develop|implement)\s+(?:(?:a|an|the|complete|full|functional|working|full-stack|web|mobile|software)\s+)*(?:application|app|system|platform)\b/i.test(scopeText)
+  const developmentTask = /\b(?:application|software|system|full.stack) development\b/i.test(rawEstimate.taskType || '')
+  const isApplicationProject = implementationRequested || (developmentTask && softwareSignals.length >= 2)
   const isPlatformScale = isApplicationProject && /(?:android|ios|admin console|multi[ -]?tenant|multi[ -]?club|role[ -]?based|offline|audit trail|full product|operating platform)/i.test(scopeText)
   const isShortGuidedActivity = !isApplicationProject && /(?:\b[1-3][ -]?hour\b|group activity|class activity|in-class|guided worksheet|workshop activity)/i.test(scopeText)
   // Academic briefs often list every question, section, screenshot and chart as a
