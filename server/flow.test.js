@@ -43,7 +43,7 @@ test('Student flow is authenticated, idempotent, and ownership-scoped', async (t
   if (sandbox) assert.match(process.env.STRIPE_SECRET_KEY || '', /^sk_test_/)
   const server = spawn(process.execPath, [...(sandbox ? ['--use-system-ca'] : []), 'index.js'], { cwd, env: {
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, NODE_ENV: 'test', PORT: String(port),
-    ADMIN_DEMO_SESSION: '1', DEV_DEMO_SESSION: '0', STRIPE_SECRET_KEY: sandbox ? process.env.STRIPE_SECRET_KEY : 'sk_test_fixture',
+    ADMIN_DEMO_SESSION: '1', EXPERT_DEMO_SESSION: '1', DEV_DEMO_SESSION: '0', STRIPE_SECRET_KEY: sandbox ? process.env.STRIPE_SECRET_KEY : 'sk_test_fixture',
     STRIPE_WEBHOOK_SECRET: secret, NODE_USE_SYSTEM_CA: '1'
   }, stdio: ['ignore', 'pipe', 'pipe'] })
   let startupError = ''

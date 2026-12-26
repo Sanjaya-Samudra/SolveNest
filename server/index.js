@@ -1495,7 +1495,8 @@ async function ensureExpertSession(req, res) {
     session.device = userAgentLabel(req.headers['user-agent'])
     return session
   }
-  if (process.env.NODE_ENV === 'production' || process.env.STRICT_SESSION === '1') {
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production' || process.env.STRICT_SESSION === '1' ||
+      process.env.EXPERT_DEMO_SESSION !== '1' || !/^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(req.socket.remoteAddress || '')) {
     throw Object.assign(new Error('EXPERT_ACCESS_REQUIRED'), { status: 401 })
   }
   const newSid = crypto.randomUUID()
@@ -1939,7 +1940,7 @@ app.post('/api/expert/assignments/:assignmentId/revision/begin', requireExpert, 
 }))
 
 app.post('/api/expert/assignments/__provision', requireExpert, expertRoute(async (req, res) => {
-  if (process.env.NODE_ENV === 'production') return safeError(res, 404, 'NOT_FOUND', 'Not found.')
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') return safeError(res, 404, 'NOT_FOUND', 'Not found.')
   if (!await limited(`expert-provision:${req.expert.expertId}`, 30)) return safeError(res, 429, 'RATE_LIMITED', 'Too many provisioning requests. Try again shortly.')
   const result = await provisionAssignment(req.body || {})
   if (!result.ok) return expertMutationError(res, result.error)
@@ -1948,7 +1949,7 @@ app.post('/api/expert/assignments/__provision', requireExpert, expertRoute(async
 }))
 
 app.post('/api/expert/assignments/:assignmentId/qa/outcome', requireExpert, expertRoute(async (req, res) => {
-  if (process.env.NODE_ENV === 'production') return safeError(res, 404, 'NOT_FOUND', 'Not found.')
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') return safeError(res, 404, 'NOT_FOUND', 'Not found.')
   if (!await limited(`expert-qa:${req.expert.expertId}`, 20)) return safeError(res, 429, 'RATE_LIMITED', 'Too many quality review actions. Try again shortly.')
   const result = await applyQaOutcome(req.params.assignmentId, String(req.body?.outcome || ''), Array.isArray(req.body?.feedback) ? req.body.feedback : [])
   if (!result.ok) return expertMutationError(res, result.error)
@@ -1970,7 +1971,7 @@ app.get('/api/expert/available-tasks/:taskId', requireExpert, expertRoute(async 
 }))
 
 app.post('/api/expert/available-tasks/__provision', requireExpert, expertRoute(async (req, res) => {
-  if (process.env.NODE_ENV === 'production') return safeError(res, 404, 'NOT_FOUND', 'Not found.')
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') return safeError(res, 404, 'NOT_FOUND', 'Not found.')
   if (!await limited(`expert-provision:${req.expert.expertId}`, 30)) return safeError(res, 429, 'RATE_LIMITED', 'Too many provisioning requests. Try again shortly.')
   const seeds = Array.isArray(req.body?.tasks) ? req.body.tasks : [req.body || {}]
   const result = await provisionAvailableTasks(seeds)
