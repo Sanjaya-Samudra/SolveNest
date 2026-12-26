@@ -65,7 +65,7 @@ import { moderateTaskMessage } from './messagePolicy.js'
 import { activePolicies, validatePolicyConsents } from './policyRegistry.js'
 import { drainEmailOutbox } from './emailOutbox.js'
 import { observeRequest, observabilitySnapshot } from './observability.js'
-import { buildProvisionalEstimate, callSolvy, normalizeSolvyAnalysis } from './solvyClient.js'
+import { buildProvisionalEstimate, callSolvy, textEstimate, normalizeSolvyAnalysis } from './solvyClient.js'
 import { appealRefundRequest, createRefundRequest, decideRefundRequest, listRefundQueue, listStudentRefunds, markRefundResult } from './refundStore.js'
 import { decidePayout, expertEarnings, listPayoutRequests, requestExpertPayout } from './payoutStore.js'
 import { anonymizeStudentRecords, listPrivacyRequests, prepareAccountClosure } from './privacyStore.js'
@@ -427,13 +427,13 @@ function normalizeAnalysis(files) {
   }
 }
 
-async function analyzeWithSolvy(files) {
+async function analyzeWithSolvy(files, uploadBytes) {
   if (!process.env.SOLVY_API_URL && !process.env.GEMINI_API_KEY) {
     if (process.env.NODE_ENV === 'production') throw new Error('SOLVY_NOT_CONFIGURED')
     return { ...normalizeAnalysis(files), provider: 'local-intake', provisional: true }
   }
-  const inputs = await Promise.all(files.map(async (file) => ({ id: file.id, role: file.role, name: file.originalName, mimeType: file.mimeType, size: file.size, url: await signedObjectUrl(file.storageKey, file.originalName) })))
-  if (process.env.NODE_ENV === 'production' && inputs.some((file) => !file.url)) throw new Error('ANALYSIS_FILE_ACCESS_UNAVAILABLE')
+  const inputs = await Promise.all(files.map(async (file) => ({ id: file.id, role: file.role, name: file.originalName, mimeType: file.mimeType, size: file.size, bytes: uploadBytes, url: uploadBytes ? null : await signedObjectUrl(file.storageKey, file.originalName) })))
+  if (process.env.NODE_ENV === 'production' && inputs.some((file) => !file.bytes && !file.url)) throw new Error('ANALYSIS_FILE_ACCESS_UNAVAILABLE')
   const analysis = normalizeSolvyAnalysis(await callSolvy('analyze', { fileIds: files.map((file) => file.id), files: inputs }))
   const brief = files.find((file) => file.role === 'BRIEF') || files[0]
   if (!analysis.title || /^(new academic task|academic task|assignment|untitled brief)$/i.test(analysis.title.trim())) {
@@ -567,13 +567,27 @@ app.post('/api/guest/analyze', asyncRoute(async (req, res, next) => {
   }
   if (await rejectInvalidUpload(res, req.file)) return
   const file = { id: crypto.randomUUID(), studentId: null, taskId: null, analysisSessionId: null, role: 'BRIEF', originalName: path.basename(req.file.originalname), storageKey: hasObjectStorage() ? `guest/${req.file.filename}` : req.file.filename, mimeType: req.file.mimetype, size: req.file.size, state: 'READY', createdAt: now() }
+  const bytes = await fs.promises.readFile(req.file.path)
   try { await persistUpload(req.file, file.storageKey) } catch { return safeError(res, 503, 'STORAGE_UNAVAILABLE', 'The brief could not be stored securely.') }
   let analysis
-  try { analysis = await analyzeWithSolvy([file]) }
-  catch (error) { try { await removeStoredObject(file.storageKey) } catch {}; return safeError(res, 502, 'ANALYSIS_FAILED', 'The brief could not be analyzed right now. Please try again.') }
+  try { analysis = await analyzeWithSolvy([file], process.env.GEMINI_API_KEY ? bytes : undefined) }
+  catch (error) {
+    console.warn('[guest-analysis]', /^GEMINI_\d+$/.test(error.message) ? error.message : error.code || 'provider unavailable')
+    analysis = await textEstimate(bytes, file.originalName).catch(() => null)
+    if (!analysis) {
+      await removeStoredObject(file.storageKey).catch(() => {})
+      return safeError(res, 503, 'ANALYSIS_UNAVAILABLE', 'AI analysis is unavailable and no usable text was extracted. Try a selectable-text PDF or DOCX, or retry later.')
+    }
+  }
   const token = crypto.randomBytes(32).toString('base64url')
-  const transfer = { tokenHash: hashTransferToken(token), analysis, files: [file], expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), claimedBy: null, createdAt: now() }
-  await withTaskStore((store) => { store.guestTransfers = store.guestTransfers.filter((item) => new Date(item.expiresAt).getTime() > Date.now()); store.guestTransfers.push(transfer) })
+  const transfer = { id: crypto.randomUUID(), tokenHash: hashTransferToken(token), analysis, files: [file], expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), claimedBy: null, createdAt: now() }
+  try {
+    await withTaskStore((store) => { store.guestTransfers.push(transfer) })
+  } catch (error) {
+    console.error('[guest-transfer]', error.code || 'save failed')
+    await removeStoredObject(file.storageKey).catch(() => {})
+    return safeError(res, 503, 'TRANSFER_UNAVAILABLE', 'The analysis could not be saved. Please retry later.')
+  }
   res.status(201).json({ transferToken: token, analysis, expiresAt: transfer.expiresAt })
 }))
 

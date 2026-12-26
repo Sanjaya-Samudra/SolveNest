@@ -2,6 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildProvisionalEstimate, callSolvy, normalizeSolvyAnalysis } from './solvyClient.js'
 
+test('nested scope distinguishes explanation from implementation and bounds long builds', () => {
+  const quote = scope => normalizeSolvyAnalysis({ title: 'Final project', taskType: 'Coursework', estimate: { scope, complexity: 'High', estimatedEffortHours: 40 } }).estimate
+  assert.equal(quote('Explain how to build a web application in a report. No implementation required').high, 8000)
+  for (const scope of ['Build a complete inventory management system with frontend, backend and database', 'Build a full-stack web application']) {
+    assert.deepEqual(quote(scope).urgencyOptions.map(o => o.high), [30000, 45000, 60000])
+  }
+})
+
 test('software comparison essays do not receive application development pricing', () => {
   const estimate = buildProvisionalEstimate({ title: 'Write a report comparing software database designs', taskType: 'Essay', complexity: 'Medium', estimatedEffortHours: 4 })
   assert.equal(estimate.low, 4500)
