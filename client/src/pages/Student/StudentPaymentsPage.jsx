@@ -391,7 +391,7 @@ function OfficialPlanDocument({ plan, displayState, onAccept, accepting, canAcce
         <span className="sn-pay-plan__support-links"><PaymentHelpLink /><PlanChatLink /></span>
         {plan.negotiation?.status === 'REQUESTED' ? <span className="sn-pay-plan__negotiation-status">Adjustment requested · SolveNest is reviewing your price and turnaround.</span> : null}
         {canAccept && (plan.canAccept || displayState.canAccept) && !plan.negotiation ? <button type="button" className="student-button student-button--secondary" onClick={() => setShowNegotiation((value) => !value)}>Discuss price or delivery</button> : null}
-        {canAccept && (plan.canAccept || displayState.canAccept) ? (
+        {canAccept && plan.negotiation?.status !== 'REQUESTED' && (plan.canAccept || displayState.canAccept) ? (
           <button type="button" className="student-button student-button--primary" onClick={onAccept} disabled={accepting}>
             <CheckCircle2 size={16} aria-hidden="true" />
             {accepting ? 'Accepting…' : 'Accept Plan'}

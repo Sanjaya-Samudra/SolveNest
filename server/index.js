@@ -98,6 +98,8 @@ const uploadDir = process.env.VERCEL
 const dataDir = path.join(__dirname, 'data')
 const requestWindows = new Map()
 const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null
+// Keep live merchant settings intact. Sandbox quotes test a fixed LKR total.
+const checkoutOptions = process.env.STRIPE_SECRET_KEY?.startsWith('sk_test_') ? { managed_payments: { enabled: false } } : {}
 fs.mkdirSync(uploadDir, { recursive: true })
 const allowedExtensions = new Set(['pdf', 'docx', 'pptx', 'jpg', 'jpeg', 'png'])
 async function rejectInvalidUpload(res, file) {
@@ -1013,7 +1015,7 @@ app.post('/api/student/payments/plans/:planId/accept', requireStudent, asyncRout
     const plan = store.plans.find((candidate) => candidate.id === req.params.planId && candidate.studentId === req.student.studentId)
     if (!plan) return { error: 'PLAN_NOT_FOUND' }
     if (plan.status === 'ACCEPTED') return { plan, replayed: true }
-    if (plan.status !== 'READY') return { error: 'PLAN_NOT_READY' }
+    if (plan.status !== 'READY' || plan.negotiation?.status === 'REQUESTED') return { error: 'PLAN_NOT_READY' }
     const task = store.tasks.find((item) => item.id === plan.taskId && item.studentId === req.student.studentId)
     if (!task) return { error: 'TASK_NOT_FOUND' }
     const stamp = now()
@@ -1044,7 +1046,7 @@ app.post('/api/student/payments/plans/:planId/negotiate', requireStudent, asyncR
   const result = await withTaskStore((store) => {
     const plan = store.plans.find((candidate) => candidate.id === req.params.planId && candidate.studentId === req.student.studentId)
     if (!plan) return { error: 'PLAN_NOT_FOUND' }
-    if (plan.status !== 'READY') return { error: 'PLAN_NOT_READY' }
+    if (plan.status !== 'READY' || plan.negotiation?.status === 'REQUESTED') return { error: 'PLAN_NOT_READY' }
     const task = store.tasks.find((item) => item.id === plan.taskId && item.studentId === req.student.studentId)
     if (!task) return { error: 'TASK_NOT_FOUND' }
     const stamp = now()
@@ -1114,6 +1116,7 @@ app.post('/api/student/payments/checkout', requireStudent, asyncRoute(async (req
   const attempt = payments.filter((payment) => ['failed', 'canceled'].includes(payment.status)).length
   const origin = process.env.PUBLIC_APP_URL || 'http://localhost:5173'
   const session = await stripe.checkout.sessions.create({
+    ...checkoutOptions,
     mode: 'payment',
     client_reference_id: task.id,
     customer_email: req.student.email || undefined,
@@ -1243,6 +1246,7 @@ app.post('/api/student/payments/scope-changes/:scopeChangeId/accept', requireStu
   const attempt = attempts.filter((item) => ['failed', 'canceled'].includes(item.status)).length + (active ? 1 : 0)
   const origin = process.env.PUBLIC_APP_URL || 'http://localhost:5173'
   const session = await stripe.checkout.sessions.create({
+    ...checkoutOptions,
     mode: 'payment',
     client_reference_id: task.id,
     customer_email: req.student.email || undefined,

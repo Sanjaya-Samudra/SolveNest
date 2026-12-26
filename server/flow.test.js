@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import Stripe from 'stripe'
 import { fileURLToPath } from 'node:url'
 
 const port = 4177
@@ -15,6 +18,7 @@ function client() {
       const response = await fetch(base + path, { ...options, headers })
       const setCookie = response.headers.get('set-cookie')
       if (setCookie) cookie = setCookie.split(';')[0]
+      if (options.binary) return { response, body: Buffer.from(await response.arrayBuffer()) }
       const text = await response.text()
       const body = response.headers.get('content-type')?.includes('application/json') ? (text ? JSON.parse(text) : null) : text
       return { response, body }
@@ -31,11 +35,24 @@ async function waitForServer() {
 }
 
 test('Student flow is authenticated, idempotent, and ownership-scoped', async (t) => {
-  const server = spawn(process.execPath, [fileURLToPath(new URL('./index.js', import.meta.url))], { cwd: fileURLToPath(new URL('.', import.meta.url)), env: { ...process.env, PORT: String(port), DEV_DEMO_SESSION: '0', SUPABASE_URL: '', SUPABASE_ANON_KEY: '', SUPABASE_SERVICE_ROLE_KEY: '', GEMINI_API_KEY: '', SOLVY_API_URL: '', SOLVY_API_KEY: '', STRIPE_SECRET_KEY: '', STRIPE_WEBHOOK_SECRET: '', SMTP_HOST: '' }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const root = fileURLToPath(new URL('.', import.meta.url))
+  const cwd = fs.mkdtempSync(path.join(root, '.qa-'))
+  for (const file of fs.readdirSync(root).filter(name => name.endsWith('.js'))) fs.copyFileSync(path.join(root, file), path.join(cwd, file))
+  const secret = crypto.randomUUID()
+  const sandbox = process.env.QA_STRIPE === '1'
+  if (sandbox) assert.match(process.env.STRIPE_SECRET_KEY || '', /^sk_test_/)
+  const server = spawn(process.execPath, [...(sandbox ? ['--use-system-ca'] : []), 'index.js'], { cwd, env: {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, NODE_ENV: 'test', PORT: String(port),
+    ADMIN_DEMO_SESSION: '1', DEV_DEMO_SESSION: '0', STRIPE_SECRET_KEY: sandbox ? process.env.STRIPE_SECRET_KEY : 'sk_test_fixture',
+    STRIPE_WEBHOOK_SECRET: secret, NODE_USE_SYSTEM_CA: '1'
+  }, stdio: ['ignore', 'pipe', 'pipe'] })
   let startupError = ''
   server.stderr.on('data', (chunk) => { startupError += chunk.toString() })
   server.stdout.on('data', (chunk) => { startupError += chunk.toString() })
-  t.after(() => server.kill())
+  t.after(async () => {
+    if (server.exitCode === null && !server.signalCode) await new Promise(resolve => { server.once('exit', resolve); server.kill() })
+    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 })
+  })
   try { await waitForServer() } catch { throw new Error(startupError || 'Server did not start') }
 
   const studentA = client()
@@ -97,7 +114,7 @@ test('Student flow is authenticated, idempotent, and ownership-scoped', async (t
   const messages = await studentA.call(`/api/student/conversations/${conversationId}/messages`)
   assert.equal(messages.body.messages.length, 1)
   const payment = await studentA.call('/api/student/payments/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: created.body.task.id, idempotencyKey: `payment-${suffix}` }) })
-  assert.equal(payment.response.status, 503)
+  assert.equal(payment.response.status, 409)
   const explain = await studentA.call(`/api/student/explain/tasks/${created.body.task.id}/explain`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'explain', question: 'What is the task asking?' }) })
   assert.equal(explain.response.status, 409)
 
@@ -110,4 +127,64 @@ test('Student flow is authenticated, idempotent, and ownership-scoped', async (t
   const forbiddenFile = await studentB.call(`/api/student/files/${fileId}/access`)
   assert.equal(forbiddenTask.response.status, 404)
   assert.equal(forbiddenFile.response.status, 404)
+
+  const admin = client(), expert = client()
+  const post = async (actor, url, data, status = 200) => {
+    const result = await actor.call('/api/' + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+    assert.equal(result.response.status, status, url + ' ' + result.response.status + ' ' + result.body?.error)
+    return result.body
+  }
+  const taskId = created.body.task.id
+  const task = 'admin/tasks/' + taskId
+  const plans = 'student/payments/plans/'
+  const proposal = { scope: 'Review and explain the supplied worksheet', delivery: new Date(Date.now()+86400000).toISOString(), revisionAllowance: 1, price: 8000 }
+  await post(admin, task + '/plan', proposal, 409)
+  await post(admin, task + '/review', { action: 'approve' })
+  const original = (await post(admin, task + '/plan', proposal, 201)).plan
+  const offer = { proposedPrice: 6500, message: 'Please reduce the review scope.' }
+  await post(studentB, plans + original.id + '/negotiate', offer, 404)
+  await post(studentA, plans + original.id + '/negotiate', offer, 201)
+  await post(studentA, plans + original.id + '/accept', {}, 409)
+  const plan = (await post(admin, task + '/plan', { ...proposal, price: 6500 }, 201)).plan
+  await post(studentA, plans + original.id + '/accept', {}, 409)
+  await post(studentA, plans + plan.id + '/accept', {})
+  await post(admin, task + '/assign', { expertId: 'demo-expert' }, 409)
+  const db = path.join(cwd, 'data', 'tasks.json')
+  const read = () => JSON.parse(fs.readFileSync(db, 'utf8'))
+  let providerId = 'cs_test_' + suffix
+  if (sandbox) {
+    const checkout = await post(studentA, 'student/payments/checkout', { taskId, planId: plan.id }, 201)
+    providerId = read().payments.find(p => p.id === checkout.paymentId).providerId
+    assert.match(providerId, /^cs_test_/)
+  } else {
+    const state = read()
+    state.payments.push({ id: suffix, providerId, studentId: plan.studentId, taskId, planId: plan.id, amount: 6500, currency: 'lkr', status: 'pending' })
+    fs.writeFileSync(db, JSON.stringify(state))
+  }
+  const event = JSON.stringify({ id: 'evt_' + suffix, type: 'checkout.session.completed', data: { object: { id: providerId, amount_total: 650000, currency: 'lkr', payment_status: 'paid', metadata: { taskId, studentId: plan.studentId } } } })
+  const signature = Stripe.webhooks.generateTestHeaderString({ payload: event, secret })
+  const webhook = sig => admin.call('/api/payments/stripe/webhook', { method: 'POST', body: event, headers: { 'Content-Type': 'application/json', 'stripe-signature': sig } })
+  assert.equal((await webhook('invalid')).response.status, 400)
+  assert.equal((await webhook(signature)).response.status, 200)
+  assert.equal((await webhook(signature)).body.duplicate, true)
+  const { assignmentId } = await post(admin, task + '/assign', { expertId: 'demo-expert' }, 201)
+  const work = 'expert/assignments/' + assignmentId
+  const submission = new FormData()
+  submission.append('section', 'submission')
+  submission.append('file', new Blob([pngBrief], { type: 'image/png' }), 'review.png')
+  const uploaded = await expert.call('/api/' + work + '/files', { method: 'POST', body: submission })
+  assert.ok(uploaded.response.ok, uploaded.body.error)
+  await post(expert, work + '/qa/submit', {})
+  await post(admin, 'admin/qa/' + assignmentId + '/outcome', { outcome: 'approved' })
+  await post(expert, work + '/delivery', {})
+  const delivered = read().deliveryFiles.find(file => file.taskId === taskId)
+  const downloadPath = '/api/student/files/' + delivered.id + '/access'
+  assert.equal((await studentB.call(downloadPath)).response.status, 404)
+  const signed = await studentA.call(downloadPath)
+  assert.equal(signed.response.status, 200)
+  const fileResponse = await studentA.call(signed.body.signedUrl, { binary: true })
+  assert.equal(fileResponse.response.status, 200)
+  assert.deepEqual(fileResponse.body, pngBrief)
+  await post(studentA, 'student/dossiers/' + taskId + '/delivery/accept', {})
+  assert.equal(read().tasks.find(t => t.id === taskId).status, 'COMPLETED')
 })
